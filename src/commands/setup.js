@@ -5,6 +5,7 @@ const {
   ChannelType,
 } = require('discord.js');
 const cron = require('node-cron');
+const { validateBaseUrl } = require('../utils/security');
 
 module.exports = {
   data: new SlashCommandBuilder()
@@ -538,6 +539,12 @@ module.exports = {
       }
 
       await interaction.deferReply({ ephemeral: true });
+
+      if (url) {
+        const urlError = await validateBaseUrl(url);
+        if (urlError) return interaction.editReply({ content: `❌ ${urlError}` });
+      }
+
       guildConfigService.upsertConfig(guildId, fields);
 
       const lines = [];
@@ -567,20 +574,21 @@ module.exports = {
         });
       }
 
-      const url = `${baseUrl}/public/dashboard.html?guildId=${guildId}&token=${token}`;
+      // Token goes in the fragment so it's never sent to the server, logged, or leaked via Referer.
+      const url = `${baseUrl}/public/dashboard.html?guildId=${guildId}#token=${token}`;
 
       const embed = new EmbedBuilder()
         .setTitle('Server Dashboard')
         .setDescription(
           `[Open your server dashboard](${url})\n\n` +
-          '**This link expires in 24 hours.** Do not share it — anyone with this link can change your server settings.\n\n' +
+          '**This link expires in 2 hours.** Do not share it — anyone with this link can change your server settings.\n\n' +
           'From the dashboard you can configure:\n' +
           '• Server summary channel and schedule\n' +
           '• Coffee pairing settings\n' +
           '• AI providers and API keys'
         )
         .setColor(0x5865f2)
-        .setFooter({ text: 'Run /setup dashboard again to generate a new link.' })
+        .setFooter({ text: 'Running /setup dashboard again generates a new link and invalidates this one.' })
         .setTimestamp();
 
       return interaction.reply({ embeds: [embed], ephemeral: true });

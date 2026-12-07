@@ -1,13 +1,16 @@
 const http = require('http');
 const { createHttpServer } = require('../httpServer');
 
+// Accepts only the token 'valid' (unless tokenValid is false).
 function makeGuildConfigService(config = null, tokenValid = true) {
   return {
     getConfig: jest.fn().mockReturnValue(config),
     upsertConfig: jest.fn(),
-    validateDashboardToken: jest.fn().mockReturnValue(tokenValid),
+    validateDashboardToken: jest.fn((guildId, token) => tokenValid && token === 'valid'),
   };
 }
+
+const AUTH = { Authorization: 'Bearer valid' };
 
 function makeGiveawayService(giveaway = null) {
   return {
@@ -19,15 +22,19 @@ function makeGiveawayService(giveaway = null) {
   };
 }
 
-function request(server, method, path, body = null) {
+function request(server, method, path, body = null, extraHeaders = {}) {
   return new Promise((resolve, reject) => {
     const url = new URL(`http://127.0.0.1${path}`);
+    const payload = body === null ? null : (typeof body === 'string' ? body : JSON.stringify(body));
     const opts = {
       hostname: '127.0.0.1',
       port: server.address().port,
       path: url.pathname + url.search,
       method,
-      headers: body ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(JSON.stringify(body)) } : {},
+      headers: {
+        ...(payload !== null ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } : {}),
+        ...extraHeaders,
+      },
     };
     const req = http.request(opts, (res) => {
       let data = '';
@@ -35,7 +42,7 @@ function request(server, method, path, body = null) {
       res.on('end', () => resolve({ status: res.statusCode, body: data, headers: res.headers }));
     });
     req.on('error', reject);
-    if (body) req.write(JSON.stringify(body));
+    if (payload !== null) req.write(payload);
     req.end();
   });
 }
@@ -62,22 +69,51 @@ describe('createHttpServer', () => {
     expect(res.headers.location).toBe('/public/dashboard.html');
   });
 
-  it('should return stats JSON from /api/stats', async () => {
+  it('should return stats JSON from /api/stats with a valid token', async () => {
     const getStats = jest.fn().mockReturnValue({ daily: {} });
-    server = createHttpServer({ getStats }).listen(0);
-    const res = await request(server, 'GET', '/api/stats?guildId=g1');
+    server = createHttpServer({ getStats, guildConfigService: makeGuildConfigService() }).listen(0);
+    const res = await request(server, 'GET', '/api/stats?guildId=g1', null, AUTH);
     expect(res.status).toBe(200);
     expect(JSON.parse(res.body)).toEqual({ daily: {} });
+    expect(getStats).toHaveBeenCalledWith('g1');
+  });
+
+  it.each(['/api/stats', '/api/guild', '/api/members', '/api/channels', '/api/config'])(
+    'should return 401 from %s without a token', async (route) => {
+      const handler = jest.fn().mockReturnValue({ secret: true });
+      server = createHttpServer({
+        getStats: handler, getGuild: handler, getMembers: handler, getChannels: handler,
+        guildConfigService: makeGuildConfigService({ admin_user_ids: '["1"]' }),
+      }).listen(0);
+      const res = await request(server, 'GET', `${route}?guildId=g1`);
+      expect(res.status).toBe(401);
+      expect(res.body).not.toContain('secret');
+      expect(handler).not.toHaveBeenCalled();
+    });
+
+  it('should not accept the dashboard token from the query string', async () => {
+    const gcs = makeGuildConfigService({ summary_enabled: 1 });
+    server = createHttpServer({ guildConfigService: gcs }).listen(0);
+    const res = await request(server, 'GET', '/api/config?guildId=g1&token=valid');
+    expect(res.status).toBe(401);
+  });
+
+  it('should return 401 when guildId is missing', async () => {
+    server = createHttpServer({ getStats: jest.fn(), guildConfigService: makeGuildConfigService() }).listen(0);
+    const res = await request(server, 'GET', '/api/stats', null, AUTH);
+    expect(res.status).toBe(401);
   });
 
   it('should return config from GET /api/config', async () => {
-    const gcs = makeGuildConfigService({ summary_enabled: 1 });
+    const gcs = makeGuildConfigService({ summary_enabled: 1, dashboard_token: 'h', youtube_refresh_token: 'rt', summ_api_key: 'sk' });
     server = createHttpServer({ guildConfigService: gcs }).listen(0);
-    const res = await request(server, 'GET', '/api/config?guildId=g1');
+    const res = await request(server, 'GET', '/api/config?guildId=g1', null, AUTH);
     expect(res.status).toBe(200);
     const body = JSON.parse(res.body);
     expect(body.summary_enabled).toBe(1);
     expect(body.dashboard_token).toBeUndefined();
+    expect(body.youtube_refresh_token).toBeUndefined();
+    expect(body.summ_api_key).toBe(true);
   });
 
   it('should reject POST /api/config with invalid token', async () => {
@@ -93,7 +129,73 @@ describe('createHttpServer', () => {
     const res = await request(server, 'POST', '/api/config?guildId=g1', { token: 'valid', summary_enabled: 1 });
     expect(res.status).toBe(200);
     expect(JSON.parse(res.body).ok).toBe(true);
-    expect(gcs.upsertConfig).toHaveBeenCalled();
+    expect(gcs.upsertConfig).toHaveBeenCalledWith('g1', { summary_enabled: 1 });
+  });
+
+  it('should accept the token in an Authorization header for POST /api/config', async () => {
+    const gcs = makeGuildConfigService({}, true);
+    server = createHttpServer({ guildConfigService: gcs }).listen(0);
+    const res = await request(server, 'POST', '/api/config?guildId=g1', { timezone: 'Europe/London' }, AUTH);
+    expect(res.status).toBe(200);
+    expect(gcs.upsertConfig).toHaveBeenCalledWith('g1', { timezone: 'Europe/London' });
+  });
+
+  it.each([
+    [{ timezone: {} }],
+    [{ timezone: 'Not/AZone' }],
+    [{ summary_cron: 'every tuesday' }],
+    [{ summary_channel_id: ['x'] }],
+    [{ admin_user_ids: '["abc"]' }],
+    [{ summ_provider: 'evil' }],
+    [{ summ_base_url: 'http://169.254.169.254/latest' }],
+    [{ summ_base_url: 'https://127.0.0.1/v1' }],
+  ])('should reject invalid config %j with 400 without saving', async (fields) => {
+    const gcs = makeGuildConfigService({}, true);
+    server = createHttpServer({ guildConfigService: gcs }).listen(0);
+    const res = await request(server, 'POST', '/api/config?guildId=g1', fields, AUTH);
+    expect(res.status).toBe(400);
+    expect(gcs.upsertConfig).not.toHaveBeenCalled();
+  });
+
+  it('should return 400 for a malformed JSON body', async () => {
+    const gcs = makeGuildConfigService({}, true);
+    server = createHttpServer({ guildConfigService: gcs }).listen(0);
+    const res = await request(server, 'POST', '/api/config?guildId=g1', '{not json', AUTH);
+    expect(res.status).toBe(400);
+  });
+
+  it('should return 413 for an oversized body', async () => {
+    const gcs = makeGuildConfigService({}, true);
+    server = createHttpServer({ guildConfigService: gcs }).listen(0);
+    const res = await request(server, 'POST', '/api/config?guildId=g1', { coffee_role_name: 'x'.repeat(70 * 1024) }, AUTH);
+    expect(res.status).toBe(413);
+    expect(gcs.upsertConfig).not.toHaveBeenCalled();
+  });
+
+  it('should return 500 instead of crashing when a handler throws', async () => {
+    const getStats = jest.fn(() => { throw new Error('boom'); });
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    server = createHttpServer({ getStats, guildConfigService: makeGuildConfigService() }).listen(0);
+    const res = await request(server, 'GET', '/api/stats?guildId=g1', null, AUTH);
+    expect(res.status).toBe(500);
+    expect(res.body).not.toContain('boom');
+    console.error.mockRestore();
+  });
+
+  it('should set security headers', async () => {
+    server = createHttpServer({}).listen(0);
+    const res = await request(server, 'GET', '/');
+    expect(res.headers['x-content-type-options']).toBe('nosniff');
+    expect(res.headers['referrer-policy']).toBe('no-referrer');
+    expect(res.headers['content-security-policy']).toContain("frame-ancestors 'none'");
+  });
+
+  it('should rate limit repeated failed token attempts', async () => {
+    const gcs = makeGuildConfigService({}, false);
+    server = createHttpServer({ guildConfigService: gcs }).listen(0);
+    let last;
+    for (let i = 0; i < 31; i++) last = await request(server, 'GET', '/api/config?guildId=g1', null, { Authorization: 'Bearer nope' });
+    expect(last.status).toBe(429);
   });
 
   it('should return 404 for GET /api/giveaway with no giveaway', async () => {
@@ -132,9 +234,54 @@ describe('createHttpServer', () => {
     gs.getWinnerHistory.mockReturnValue([{ winnerName: 'Alice' }]);
     const gcs = makeGuildConfigService(null, true);
     server = createHttpServer({ giveawayService: gs, guildConfigService: gcs }).listen(0);
-    const res = await request(server, 'GET', '/api/giveaway/winners?guildId=g1&token=valid');
+    const res = await request(server, 'GET', '/api/giveaway/winners?guildId=g1', null, AUTH);
     expect(res.status).toBe(200);
     expect(JSON.parse(res.body)[0].winnerName).toBe('Alice');
+  });
+
+  it('should reject winner history requests without a token', async () => {
+    const gs = makeGiveawayService();
+    server = createHttpServer({ giveawayService: gs, guildConfigService: makeGuildConfigService() }).listen(0);
+    const res = await request(server, 'DELETE', '/api/giveaway/winners?guildId=g1&token=valid');
+    expect(res.status).toBe(401);
+    expect(gs.clearWinnerHistory).not.toHaveBeenCalled();
+  });
+});
+
+describe('OAuth callbacks', () => {
+  let server;
+
+  afterEach((done) => {
+    if (server?.listening) server.close(done);
+    else done();
+  });
+
+  it('should escape error output and not echo upstream messages', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const musicService = { handleYoutubeCallback: jest.fn().mockRejectedValue(new Error('<script>alert(1)</script>')) };
+    server = createHttpServer({ musicService }).listen(0);
+    const res = await request(server, 'GET', '/oauth/youtube/callback?code=c&state=s');
+    expect(res.status).toBe(400);
+    expect(res.body).not.toContain('<script>');
+    expect(res.body).toContain('/music auth');
+    console.error.mockRestore();
+  });
+
+  it('should show the user-facing message for an invalid state, escaped', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const err = Object.assign(new Error('bad state'), { userMessage: 'Link <b>expired</b>' });
+    const musicService = { handleYoutubeCallback: jest.fn().mockRejectedValue(err) };
+    server = createHttpServer({ musicService }).listen(0);
+    const res = await request(server, 'GET', '/oauth/youtube/callback?code=c&state=s');
+    expect(res.body).toContain('Link &lt;b&gt;expired&lt;/b&gt;');
+    console.error.mockRestore();
+  });
+
+  it('should no longer serve the unimplemented Spotify callback', async () => {
+    const musicService = { handleYoutubeCallback: jest.fn() };
+    server = createHttpServer({ musicService }).listen(0);
+    const res = await request(server, 'GET', '/oauth/spotify/callback?code=c&state=g1');
+    expect(res.body).not.toContain('Spotify connected');
   });
 });
 

@@ -1,4 +1,5 @@
 const crypto = require('crypto');
+const { safeEqual } = require('../utils/security');
 
 class SessionService {
   constructor() {
@@ -35,7 +36,7 @@ class SessionService {
 
   validateSession(guildId, token) {
     const session = this.sessions.get(guildId);
-    if (!session || session.token !== token) return null;
+    if (!session || !safeEqual(session.token, token)) return null;
     return session;
   }
 }

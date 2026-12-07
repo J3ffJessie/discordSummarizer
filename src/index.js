@@ -25,6 +25,7 @@ const { VoiceService } = require('./services/voiceService');
 const { TranscriptionService } = require('./services/transcriptionService');
 const { TranslationService } = require('./services/translationService');
 const { SchedulerService } = require('./services/schedulerService');
+const { scheduleWeeklyCheck: scheduleWeeklyModelCheck } = require('./services/modelHealthService');
 const { GuildConfigService } = require('./services/guildConfigService');
 const { SummarizationService } = require('./services/groq');
 const { MessageStatsService } = require('./services/messageStatsService');
@@ -222,6 +223,18 @@ function shutdown() {
 process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);
 
+// Keep a stray rejected promise (e.g. a failed Discord API call) from taking the bot down.
+process.on('unhandledRejection', (reason) => {
+  console.error('[process] Unhandled promise rejection:', reason?.stack || reason);
+});
+
+// After an uncaught exception the process state is unknown: log it and exit so the
+// process manager restarts a clean instance.
+process.on('uncaughtException', (err) => {
+  console.error('[process] Uncaught exception:', err?.stack || err);
+  process.exit(1);
+});
+
 
 /* ===========================
    SCHEDULER
@@ -241,6 +254,8 @@ client.once(Events.ClientReady, () => {
   messageStatsService.backfillHistory(client).catch(err => {
     console.error('[messageStats] Backfill error:', err.message);
   });
+  // Weekly check that configured AI models still exist; DMs ADMIN_USER_ID on problems.
+  scheduleWeeklyModelCheck(client, guildConfigService);
 });
 
 if (!process.env.DISCORD_TOKEN) {

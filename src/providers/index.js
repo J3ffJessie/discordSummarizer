@@ -10,6 +10,8 @@
  *   3. Error — guild must configure their own API key via /setup ai
  */
 
+const { checkBaseUrlSync } = require('../utils/security');
+
 const DEFAULT_CHAT_MODELS = {
   groq: 'openai/gpt-oss-120b',
   openai: 'gpt-4o-mini',
@@ -180,8 +182,17 @@ function resolveConfig(serviceType, guildConfig) {
     || DEFAULT_CHAT_MODELS[provider]
     || DEFAULT_CHAT_MODELS.groq;
 
-  const baseUrl = gc[`${serviceType}_base_url`]
-    || process.env[`${env}_BASE_URL`];
+  // Guild-supplied URLs are untrusted (SSRF / key exfiltration): re-check them on every use.
+  // The env var is set by the bot owner and is trusted.
+  let guildBaseUrl = gc[`${serviceType}_base_url`];
+  if (guildBaseUrl) {
+    const urlError = checkBaseUrlSync(guildBaseUrl);
+    if (urlError) {
+      console.warn(`[providers] Ignoring guild ${serviceType}_base_url: ${urlError}`);
+      guildBaseUrl = null;
+    }
+  }
+  const baseUrl = guildBaseUrl || process.env[`${env}_BASE_URL`];
 
   return { provider, apiKey, model, baseUrl };
 }

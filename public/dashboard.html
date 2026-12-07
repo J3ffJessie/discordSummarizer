@@ -1144,6 +1144,10 @@
     const el=document.getElementById(id); if(!el) return;
     el.className=badge.className; el.innerHTML=badge.innerHTML;
   }
+  // Escape a value for a Markdown table cell (no pipes, newlines, or markup).
+  function mdCell(s) {
+    return String(s ?? '').replace(/[\r\n]+/g, ' ').replace(/([\\`*_\[\]|<>])/g, '\\$1');
+  }
   function esc(s) {
     return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
   }
@@ -1391,26 +1395,54 @@
   const _guildId = new URLSearchParams(location.search).get('guildId');
   const _qs = _guildId ? `?guildId=${encodeURIComponent(_guildId)}` : '';
 
+  // The dashboard token arrives in the URL fragment (#token=…; older links used ?token=).
+  // Keep it in sessionStorage, strip it from the address bar, and send it only in an
+  // Authorization header so it never lands in server logs, history or Referer headers.
+  const _token = (() => {
+    const key = 'dashboardToken:' + (_guildId || '');
+    const fromHash  = new URLSearchParams(location.hash.slice(1)).get('token');
+    const qs = new URLSearchParams(location.search);
+    const fromQuery = qs.get('token');
+    const tok = fromHash || fromQuery;
+    if (tok) {
+      try { sessionStorage.setItem(key, tok); } catch {}
+      qs.delete('token');
+      history.replaceState(null, '', location.pathname + (qs.toString() ? '?' + qs : ''));
+      return tok;
+    }
+    try { return sessionStorage.getItem(key); } catch { return null; }
+  })();
+  const _authHeaders = _token ? { Authorization: 'Bearer ' + _token } : {};
+  function apiFetch(url, opts = {}) {
+    return fetch(url, { ...opts, headers: { ..._authHeaders, ...(opts.headers || {}) } });
+  }
+  function showLinkExpired() {
+    document.getElementById('last-updated').textContent = 'Link missing or expired — run /setup dashboard in Discord for a new one';
+  }
+
   async function loadStats() {
     try {
-      const res=await fetch('/api/stats'+_qs); if(!res.ok) throw new Error(`HTTP ${res.status}`);
+      const res=await apiFetch('/api/stats'+_qs);
+      if(res.status===401){ showLinkExpired(); return; }
+      if(!res.ok) throw new Error(`HTTP ${res.status}`);
       renderAll(await res.json());
       document.getElementById('last-updated').textContent='Updated '+new Date().toLocaleTimeString();
     } catch(err){ console.error('Stats fetch error:',err); }
   }
   async function loadGuildInfo() {
     try {
-      const res=await fetch('/api/guild'+_qs); if(!res.ok) return;
+      const res=await apiFetch('/api/guild'+_qs); if(!res.ok) return;
       const g=await res.json(); if(!g.name) return;
       document.getElementById('server-name').textContent=g.name;
       document.title=`${g.name} — Server Insights`;
       const el=document.getElementById('server-icon');
-      el.innerHTML=g.iconURL?`<img src="${g.iconURL}" alt="${esc(g.name)}" />`:g.name.charAt(0).toUpperCase();
+      const iconOk = typeof g.iconURL === 'string' && g.iconURL.startsWith('https://cdn.discordapp.com/');
+      el.innerHTML=iconOk?`<img src="${esc(g.iconURL)}" alt="${esc(g.name)}" />`:esc(g.name.charAt(0).toUpperCase());
     } catch{}
   }
   async function loadMembers() {
     try {
-      const res=await fetch('/api/members'+_qs); if(!res.ok) return;
+      const res=await apiFetch('/api/members'+_qs); if(!res.ok) return;
       rawMembers=await res.json(); renderLive(rawMembers);
     } catch(err){ console.error('Members fetch error:',err); }
   }
@@ -1497,7 +1529,7 @@
         md += `| # | Member | Messages | Share |\n|---|--------|----------:|------:|\n`;
         topMems.slice(0, 10).forEach((m, i) => {
           const pct = totalMsgs > 0 ? Math.round((m.count / totalMsgs) * 100) : 0;
-          md += `| ${i+1} | ${m.name} | ${fmtNum(m.count)} | ${pct}% |\n`;
+          md += `| ${i+1} | ${mdCell(m.name)} | ${fmtNum(m.count)} | ${pct}% |\n`;
         });
       } else {
         md += '_No member data for this period._\n';
@@ -1574,8 +1606,7 @@
 
   // ── Settings ───────────────────────────────────────────────────────────────
   (function initSettings() {
-    const _token = new URLSearchParams(location.search).get('token');
-    if (!_token) return; // No token = read-only view, hide settings
+    if (!_token) return; // No token: settings stay hidden
 
     let adminIds = [];
 
@@ -1584,7 +1615,7 @@
 
     async function loadConfig() {
       try {
-        const res = await fetch('/api/config' + _qs);
+        const res = await apiFetch('/api/config' + _qs);
         if (!res.ok) return;
         const cfg = await res.json();
         populateConfig(cfg);
@@ -1593,7 +1624,7 @@
 
     async function loadChannels() {
       try {
-        const res = await fetch('/api/channels' + _qs);
+        const res = await apiFetch('/api/channels' + _qs);
         if (!res.ok) return;
         const channels = await res.json();
         const selSummary = document.getElementById('cfg-summary-channel');
@@ -1690,10 +1721,10 @@
       const statusEl = document.getElementById(statusId);
       statusEl.textContent = 'Saving…'; statusEl.className = 'save-status';
       try {
-        const res = await fetch('/api/config' + _qs, {
+        const res = await apiFetch('/api/config' + _qs, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ token: _token, ...fields }),
+          body: JSON.stringify(fields),
         });
         const data = await res.json();
         if (res.ok) {
@@ -1788,16 +1819,15 @@
 
   // ── Giveaways ──────────────────────────────────────────────────────────────
   (function initGiveaways() {
-    const _token = new URLSearchParams(location.search).get('token');
     if (!_token) return;
 
     document.getElementById('section-giveaways').style.display = '';
 
-    const baseUrl = `/api/giveaway/winners?guildId=${encodeURIComponent(_guildId || '')}&token=${encodeURIComponent(_token)}`;
+    const baseUrl = `/api/giveaway/winners?guildId=${encodeURIComponent(_guildId || '')}`;
 
     async function loadWinners() {
       try {
-        const res = await fetch(baseUrl);
+        const res = await apiFetch(baseUrl);
         if (!res.ok) return;
         renderWinners(await res.json());
       } catch(err) { console.error('Winners fetch error:', err); }
@@ -1852,7 +1882,7 @@
     document.getElementById('btn-clear-winners').addEventListener('click', async () => {
       if (!confirm('Clear all giveaway winner history? This cannot be undone.')) return;
       try {
-        await fetch(baseUrl, { method: 'DELETE' });
+        await apiFetch(baseUrl, { method: 'DELETE' });
         renderWinners([]);
       } catch(err) { console.error('Clear winners error:', err); }
     });
