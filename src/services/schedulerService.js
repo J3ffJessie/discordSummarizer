@@ -53,8 +53,9 @@ class SchedulerService {
   _stopGuild(guildId) {
     const existing = this.tasks.get(guildId);
     if (!existing) return;
-    if (existing.summaryTask) existing.summaryTask.stop();
-    if (existing.coffeeTask) existing.coffeeTask.stop();
+    // destroy() (not stop()) so node-cron v4 also drops the task from its global registry.
+    if (existing.summaryTask) existing.summaryTask.destroy();
+    if (existing.coffeeTask) existing.coffeeTask.destroy();
     this.tasks.delete(guildId);
   }
 
