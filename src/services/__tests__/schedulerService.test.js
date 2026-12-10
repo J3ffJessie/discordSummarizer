@@ -1,5 +1,5 @@
 jest.mock('node-cron', () => ({
-  schedule: jest.fn().mockReturnValue({ stop: jest.fn() }),
+  schedule: jest.fn().mockReturnValue({ stop: jest.fn(), destroy: jest.fn() }),
   validate: jest.fn().mockReturnValue(true),
 }));
 jest.mock('../gather', () => ({
@@ -73,9 +73,9 @@ describe('SchedulerService', () => {
   });
 
   describe('refreshGuild', () => {
-    it('should stop existing tasks and re-apply config', () => {
-      const mockStop = jest.fn();
-      cron.schedule.mockReturnValueOnce({ stop: mockStop });
+    it('should destroy existing tasks and re-apply config', () => {
+      const mockDestroy = jest.fn();
+      cron.schedule.mockReturnValueOnce({ stop: jest.fn(), destroy: mockDestroy });
 
       const gcs = makeGuildConfigService(
         [{ guild_id: 'g1' }],
@@ -86,11 +86,12 @@ describe('SchedulerService', () => {
       const scheduler = new SchedulerService(client, gcs, {});
       scheduler.start();
 
-      // Now refresh - should stop old task and create new one
-      cron.schedule.mockReturnValueOnce({ stop: jest.fn() });
+      // Now refresh - should destroy old task and create new one
+      cron.schedule.mockReturnValueOnce({ stop: jest.fn(), destroy: jest.fn() });
       scheduler.refreshGuild('g1');
 
-      expect(mockStop).toHaveBeenCalled();
+      expect(mockDestroy).toHaveBeenCalled();
+      expect(cron.schedule).toHaveBeenCalledTimes(2);
     });
 
     it('should handle refreshGuild for guild with no config', () => {

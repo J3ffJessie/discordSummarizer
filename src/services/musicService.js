@@ -1,12 +1,36 @@
 const axios = require('axios');
+const crypto = require('crypto');
 
 const ODESLI_BASE = 'https://api.song.link/v1-alpha.1/links';
 const GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const YOUTUBE_API_BASE = 'https://www.googleapis.com/youtube/v3';
+const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
 
 class MusicService {
   constructor(guildConfigService) {
     this.guildConfigService = guildConfigService;
+    // Pending OAuth flows: random state → { guildId, userId, expiresAt }. Single use.
+    this.oauthStates = new Map();
+  }
+
+  _issueOauthState(guildId, userId) {
+    const now = Date.now();
+    for (const [k, v] of this.oauthStates) if (v.expiresAt <= now) this.oauthStates.delete(k);
+    const state = crypto.randomBytes(32).toString('hex');
+    this.oauthStates.set(state, { guildId, userId, expiresAt: now + OAUTH_STATE_TTL_MS });
+    return state;
+  }
+
+  // Returns the pending flow for this state and removes it, or throws if unknown/expired.
+  _consumeOauthState(state) {
+    const entry = typeof state === 'string' ? this.oauthStates.get(state) : undefined;
+    if (entry) this.oauthStates.delete(state);
+    if (!entry || entry.expiresAt <= Date.now()) {
+      const err = new Error('Invalid or expired OAuth state');
+      err.userMessage = 'This authorization link is invalid or has expired. Run /music auth in Discord to get a new one.';
+      throw err;
+    }
+    return entry;
   }
 
   detectMusicLink(content) {
@@ -208,13 +232,14 @@ class MusicService {
         }
       );
     } catch (err) {
-      console.error('[music] POST playlistItems failed:', err.response?.status, JSON.stringify(err.response?.data));
+      // Log the API's error summary only, not the full upstream body.
+      console.error('[music] POST playlistItems failed:', err.response?.status, err.response?.data?.error?.message || err.message);
       console.error('[music] playlistId:', playlistId, 'videoId:', videoId);
       throw err;
     }
   }
 
-  generateYoutubeAuthUrl(guildId) {
+  generateYoutubeAuthUrl(guildId, userId) {
     const config = this.guildConfigService.getConfig(guildId);
     const params = new URLSearchParams({
       client_id: this._googleClientId(config),
@@ -223,12 +248,13 @@ class MusicService {
       scope: 'https://www.googleapis.com/auth/youtube',
       access_type: 'offline',
       prompt: 'consent',
-      state: guildId,
+      state: this._issueOauthState(guildId, userId),
     });
     return `https://accounts.google.com/o/oauth2/v2/auth?${params}`;
   }
 
-  async handleYoutubeCallback(code, guildId) {
+  async handleYoutubeCallback(code, state) {
+    const { guildId } = this._consumeOauthState(state);
     const config = this.guildConfigService.getConfig(guildId);
     const resp = await axios.post(GOOGLE_TOKEN_URL,
       new URLSearchParams({

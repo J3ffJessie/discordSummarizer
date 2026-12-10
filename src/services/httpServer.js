@@ -1,25 +1,40 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const { escapeHtml, RateLimiter } = require('../utils/security');
+const { validateConfigUpdate, ValidationError } = require('./configValidation');
 
-const ALLOWED_CONFIG_FIELDS = new Set([
-  'summary_channel_id', 'summary_enabled', 'summary_cron',
-  'coffee_enabled', 'coffee_role_name', 'coffee_cron', 'coffee_biweekly', 'coffee_cooldown_days', 'coffee_channel_id',
-  'timezone',
-  'summ_provider', 'summ_api_key', 'summ_model', 'summ_base_url',
-  'trans_provider', 'trans_api_key', 'trans_model', 'trans_base_url',
-  'stt_provider',  'stt_api_key',  'stt_model',  'stt_base_url',
-  'admin_user_ids',
-  'google_client_id',
-  'google_client_secret',
-  'resume_channel_id', 'resume_review_enabled',
-]);
+const MAX_BODY_BYTES = 64 * 1024;
+
+class HttpError extends Error {
+  constructor(status, message) { super(message); this.status = status; }
+}
 
 function readBody(req) {
   return new Promise((resolve, reject) => {
     let data = '';
-    req.on('data', chunk => { data += chunk; });
-    req.on('end', () => { try { resolve(JSON.parse(data || '{}')); } catch { resolve({}); } });
+    let size = 0;
+    let tooLarge = false;
+    req.on('data', chunk => {
+      if (tooLarge) return;
+      size += chunk.length;
+      if (size > MAX_BODY_BYTES) {
+        tooLarge = true;
+        reject(new HttpError(413, 'Request body too large'));
+        return;
+      }
+      data += chunk;
+    });
+    req.on('end', () => {
+      if (tooLarge) return;
+      try {
+        const parsed = JSON.parse(data || '{}');
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error();
+        resolve(parsed);
+      } catch {
+        reject(new HttpError(400, 'Invalid JSON body'));
+      }
+    });
     req.on('error', reject);
   });
 }
@@ -29,6 +44,10 @@ function sanitizeConfig(config) {
   const out = { ...config };
   delete out.dashboard_token;
   delete out.dashboard_token_exp;
+  // OAuth tokens are never needed by the dashboard
+  for (const key of ['spotify_access_token', 'spotify_refresh_token', 'youtube_access_token', 'youtube_refresh_token']) {
+    delete out[key];
+  }
   // Replace secret values with a boolean so the UI knows if they're set
   for (const key of ['summ_api_key', 'trans_api_key', 'stt_api_key', 'google_client_secret']) {
     out[key] = !!out[key];
@@ -39,22 +58,99 @@ function sanitizeConfig(config) {
 const PUBLIC_DIR = path.join(process.cwd(), 'public');
 const DUCKHUNT_HTML = path.join(PUBLIC_DIR, 'duckhunt', 'index.html');
 
+// Pages we serve ourselves (dashboard, giveaway, captions). Inline scripts/styles are
+// still allowed because the pages use them; everything else is locked to this origin.
+const PAGE_CSP = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: https://cdn.discordapp.com",
+  "connect-src 'self' ws: wss:",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+].join('; ');
+
+function setSecurityHeaders(res, { isActivity }) {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  // The Duck Hunt Activity runs inside Discord's iframe, so it can't forbid framing.
+  if (!isActivity) {
+    res.setHeader('Content-Security-Policy', PAGE_CSP);
+    res.setHeader('X-Frame-Options', 'DENY');
+  }
+}
+
 function sendJson(res, status, body) {
   res.writeHead(status, { 'Content-Type': 'application/json' });
   res.end(JSON.stringify(body));
 }
 
+function sendHtml(res, status, html) {
+  res.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8' });
+  res.end(html);
+}
+
+// Behind a reverse proxy set TRUST_PROXY=true so limits apply per client, not per proxy.
+function clientIp(req) {
+  if (process.env.TRUST_PROXY === 'true') {
+    const xff = req.headers['x-forwarded-for'];
+    if (xff) return xff.split(',').pop().trim();
+  }
+  return req.socket.remoteAddress || 'unknown';
+}
+
+// Dashboard token comes from "Authorization: Bearer <token>" or a JSON body field —
+// never the query string, so it doesn't end up in logs or history.
+function bearerToken(req) {
+  const auth = req.headers.authorization || '';
+  const m = auth.match(/^Bearer\s+(\S+)$/i);
+  return m ? m[1] : null;
+}
+
 function createHttpServer({ getStats, getGuild, getMembers, getChannels, guildConfigService, giveawayService, discordClient, musicService, duckHuntService } = {}) {
-  return http.createServer(async (req, res) => {
+  const apiLimiter = new RateLimiter({ windowMs: 60_000, max: 120 });
+  const duckHuntLimiter = new RateLimiter({ windowMs: 60_000, max: 20 });
+  const authFailLimiter = new RateLimiter({ windowMs: 15 * 60_000, max: 30 });
+
+  // Dashboard-token check for guild data routes. Responds and returns false on failure.
+  function requireDashboardAuth(req, res, guildId, body = {}) {
+    const ip = clientIp(req);
+    const token = bearerToken(req) || (typeof body.token === 'string' ? body.token : null);
+    if (guildId && guildConfigService?.validateDashboardToken(guildId, token)) return true;
+    if (!authFailLimiter.allow(ip)) {
+      sendJson(res, 429, { error: 'Too many failed attempts. Try again later.' });
+      return false;
+    }
+    sendJson(res, 401, { error: 'Invalid or expired token. Run /setup dashboard in Discord to get a new link.' });
+    return false;
+  }
+
+  async function handle(req, res) {
     const [pathname, search] = req.url.split('?');
     const params = new URLSearchParams(search || '');
     const guildId = params.get('guildId') || undefined;
+
+    const isActivity = req.method === 'GET' && (pathname === '/duckhunt' || (pathname === '/' && params.has('frame_id')))
+      || pathname.startsWith('/public/duckhunt/');
+    setSecurityHeaders(res, { isActivity });
+
+    if ((pathname.startsWith('/api/') || pathname.startsWith('/oauth/')) && !apiLimiter.allow(clientIp(req))) {
+      sendJson(res, 429, { error: 'Too many requests' });
+      return;
+    }
 
     // Duck Hunt Activity. Discord loads the URL-mapped root ("/") with a
     // frame_id query param; plain "/" stays the health-check response below.
     if (req.method === 'GET' && (pathname === '/duckhunt' || (pathname === '/' && params.has('frame_id')))) {
       res.writeHead(200, { 'Content-Type': 'text/html' });
       res.end(fs.readFileSync(DUCKHUNT_HTML));
+      return;
+    }
+
+    if (pathname.startsWith('/api/duckhunt/') && req.method === 'POST' && !duckHuntLimiter.allow(clientIp(req))) {
+      sendJson(res, 429, { error: 'Too many requests' });
       return;
     }
 
@@ -73,7 +169,8 @@ function createHttpServer({ getStats, getGuild, getMembers, getChannels, guildCo
         const accessToken = await duckHuntService.exchangeCode(body.code);
         sendJson(res, 200, { access_token: accessToken });
       } catch (err) {
-        console.error('Duck Hunt token exchange failed:', err.response?.data || err.message);
+        // Log only the status and OAuth error code — never the upstream body.
+        console.error('Duck Hunt token exchange failed:', err.response?.status ?? '', err.response?.data?.error ?? err.message);
         sendJson(res, 502, { error: 'Token exchange failed' });
       }
       return;
@@ -125,69 +222,38 @@ function createHttpServer({ getStats, getGuild, getMembers, getChannels, guildCo
       return;
     }
 
-    // Stats API
-    if (pathname === '/api/stats' && getStats) {
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify(getStats(guildId)));
-      return;
-    }
-
-    // Guild info API
-    if (pathname === '/api/guild' && getGuild) {
-      const guild = getGuild(guildId);
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify(guild || {}));
-      return;
-    }
-
-    // Members / server composition API
-    if (pathname === '/api/members' && getMembers) {
-      const members = getMembers(guildId);
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify(members || {}));
-      return;
-    }
-
-    // Channels list (for settings channel picker)
-    if (pathname === '/api/channels' && getChannels) {
-      const channels = getChannels(guildId);
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify(channels || []));
-      return;
-    }
-
-    // Guild config — GET (read-only, no token required)
-    if (pathname === '/api/config' && req.method === 'GET' && guildConfigService) {
-      const config = guildConfigService.getConfig(guildId);
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify(sanitizeConfig(config) || {}));
+    // Guild data read APIs — all require the guild's dashboard token
+    const readRoutes = {
+      '/api/stats': getStats && (() => getStats(guildId)),
+      '/api/guild': getGuild && (() => getGuild(guildId) || {}),
+      '/api/members': getMembers && (() => getMembers(guildId) || {}),
+      '/api/channels': getChannels && (() => getChannels(guildId) || []),
+      '/api/config': guildConfigService && (() => sanitizeConfig(guildConfigService.getConfig(guildId)) || {}),
+    };
+    if (req.method === 'GET' && readRoutes[pathname]) {
+      if (!requireDashboardAuth(req, res, guildId)) return;
+      sendJson(res, 200, readRoutes[pathname]());
       return;
     }
 
     // Guild config — POST (requires valid dashboard token)
     if (pathname === '/api/config' && req.method === 'POST' && guildConfigService) {
       const body = await readBody(req);
-      const token = body.token || params.get('token');
+      if (!requireDashboardAuth(req, res, guildId, body)) return;
 
-      if (!guildId || !guildConfigService.validateDashboardToken(guildId, token)) {
-        res.writeHead(401, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: 'Invalid or expired token. Run /setup dashboard in Discord to get a new link.' }));
-        return;
-      }
-
-      // Only allow known, safe fields
-      const fields = {};
-      for (const [k, v] of Object.entries(body)) {
-        if (k === 'token') continue;
-        if (!ALLOWED_CONFIG_FIELDS.has(k)) continue;
-        // Skip empty api key values so we don't clear existing keys
-        if ((k === 'summ_api_key' || k === 'trans_api_key' || k === 'stt_api_key') && v === '') continue;
-        fields[k] = v;
+      let fields;
+      try {
+        fields = await validateConfigUpdate(body);
+      } catch (err) {
+        if (err instanceof ValidationError) {
+          sendJson(res, 400, { error: err.message });
+          return;
+        }
+        throw err;
       }
 
       guildConfigService.upsertConfig(guildId, fields);
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ ok: true }));
+      sendJson(res, 200, { ok: true });
       return;
     }
 
@@ -276,12 +342,7 @@ function createHttpServer({ getStats, getGuild, getMembers, getChannels, guildCo
 
     // Giveaway winner history — GET (requires dashboard token)
     if (pathname === '/api/giveaway/winners' && req.method === 'GET' && giveawayService && guildConfigService) {
-      const token = params.get('token');
-      if (!guildId || !guildConfigService.validateDashboardToken(guildId, token)) {
-        res.writeHead(401, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: 'Invalid or expired token' }));
-        return;
-      }
+      if (!requireDashboardAuth(req, res, guildId)) return;
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(giveawayService.getWinnerHistory(guildId)));
       return;
@@ -289,12 +350,7 @@ function createHttpServer({ getStats, getGuild, getMembers, getChannels, guildCo
 
     // Giveaway winner history — DELETE/clear (requires dashboard token)
     if (pathname === '/api/giveaway/winners' && req.method === 'DELETE' && giveawayService && guildConfigService) {
-      const token = params.get('token');
-      if (!guildId || !guildConfigService.validateDashboardToken(guildId, token)) {
-        res.writeHead(401, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: 'Invalid or expired token' }));
-        return;
-      }
+      if (!requireDashboardAuth(req, res, guildId)) return;
       giveawayService.clearWinnerHistory(guildId);
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ ok: true }));
@@ -339,6 +395,7 @@ function createHttpServer({ getStats, getGuild, getMembers, getChannels, guildCo
           ext === '.js'   ? 'application/javascript' :
           ext === '.css'  ? 'text/css' :
           ext === '.json' ? 'application/json' :
+          ext === '.png'  ? 'image/png' :
           'text/plain';
 
         res.writeHead(200, { 'Content-Type': contentType });
@@ -351,42 +408,22 @@ function createHttpServer({ getStats, getGuild, getMembers, getChannels, guildCo
       return;
     }
 
-    // Spotify OAuth callback
-    if (pathname === '/oauth/spotify/callback' && musicService) {
-      const code = params.get('code');
-      const state = params.get('state');
-      if (!code || !state) {
-        res.writeHead(400, { 'Content-Type': 'text/html' });
-        res.end('<p>Missing code or state parameter.</p>');
-        return;
-      }
-      try {
-        await musicService.handleSpotifyCallback(code, state);
-        res.writeHead(200, { 'Content-Type': 'text/html' });
-        res.end('<h2>Spotify connected!</h2><p>You can close this tab and return to Discord.</p>');
-      } catch (err) {
-        res.writeHead(500, { 'Content-Type': 'text/html' });
-        res.end(`<h2>Spotify auth failed</h2><p>${err.message}</p>`);
-      }
-      return;
-    }
-
-    // YouTube OAuth callback
+    // YouTube OAuth callback. `state` is a random single-use value issued by
+    // musicService.generateYoutubeAuthUrl, which maps back to the guild.
     if (pathname === '/oauth/youtube/callback' && musicService) {
       const code = params.get('code');
       const state = params.get('state');
       if (!code || !state) {
-        res.writeHead(400, { 'Content-Type': 'text/html' });
-        res.end('<p>Missing code or state parameter.</p>');
+        sendHtml(res, 400, '<p>Missing code or state parameter.</p>');
         return;
       }
       try {
         await musicService.handleYoutubeCallback(code, state);
-        res.writeHead(200, { 'Content-Type': 'text/html' });
-        res.end('<h2>YouTube Music connected!</h2><p>You can close this tab and return to Discord.</p>');
+        sendHtml(res, 200, '<h2>YouTube Music connected!</h2><p>You can close this tab and return to Discord.</p>');
       } catch (err) {
-        res.writeHead(500, { 'Content-Type': 'text/html' });
-        res.end(`<h2>YouTube auth failed</h2><p>${err.message}</p>`);
+        console.error('[music] YouTube OAuth callback failed:', err.response?.status ?? '', err.response?.data?.error ?? err.message);
+        const msg = err.userMessage || 'Something went wrong. Run /music auth in Discord to try again.';
+        sendHtml(res, 400, `<h2>YouTube auth failed</h2><p>${escapeHtml(msg)}</p>`);
       }
       return;
     }
@@ -394,7 +431,21 @@ function createHttpServer({ getStats, getGuild, getMembers, getChannels, guildCo
     // Root route
     res.writeHead(200, { 'Content-Type': 'text/plain' });
     res.end('Discord summarizer bot is running.\n');
+  }
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      await handle(req, res);
+    } catch (err) {
+      const status = err instanceof HttpError ? err.status : 500;
+      if (status === 500) console.error('[http] Unhandled error for', req.method, req.url.split('?')[0], err?.stack || String(err));
+      if (!res.headersSent) sendJson(res, status, { error: status === 500 ? 'Internal server error' : err.message });
+      else res.end();
+    }
   });
+  server.headersTimeout = 15_000;
+  server.requestTimeout = 30_000;
+  return server;
 }
 
 module.exports = { createHttpServer };

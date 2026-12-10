@@ -104,7 +104,7 @@ module.exports = {
         });
       }
 
-      const authUrl = musicService.generateYoutubeAuthUrl(guildId);
+      const authUrl = musicService.generateYoutubeAuthUrl(guildId, interaction.user.id);
 
       const embed = new EmbedBuilder()
         .setTitle('Authenticate with YouTube Music')
