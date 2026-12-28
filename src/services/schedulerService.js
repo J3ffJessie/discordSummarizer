@@ -133,7 +133,8 @@ class SchedulerService {
     if (!channel) return;
 
     for (const chunk of chunks) {
-      await channel.send(chunk);
+      // Model output built from user messages: never let it ping anyone.
+      await channel.send({ content: chunk, allowedMentions: { parse: [] } });
     }
   }
 

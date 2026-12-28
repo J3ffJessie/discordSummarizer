@@ -2,6 +2,7 @@ const { SlashCommandBuilder, EmbedBuilder } = require('discord.js');
 const { fetchUpcomingEvents } = require('../services/events');
 
 module.exports = {
+  cooldownSeconds: 30,
   data: new SlashCommandBuilder()
     .setName('events')
     .setDescription('Get upcoming events for the next 7 days')

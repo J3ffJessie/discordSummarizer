@@ -12,6 +12,11 @@
 const JUDGE0_URL = process.env.JUDGE0_URL || 'https://ce.judge0.com';
 const JUDGE0_API_KEY = process.env.JUDGE0_API_KEY || null;
 const JUDGE0_API_HOST = process.env.JUDGE0_API_HOST || null;
+
+if (!process.env.JUDGE0_URL && process.env.NODE_ENV !== 'test') {
+  console.warn('[codeExecution] JUDGE0_URL is not set: candidate code from LeetCode-style interviews will be sent to the public instance https://ce.judge0.com.');
+}
+
 const RESULTS_MARKER = '__RESULTS__';
 const EXECUTE_TIMEOUT_MS = 20000;
 

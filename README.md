@@ -95,7 +95,7 @@ These are the only variables you need to set. Per-server settings (AI provider, 
 | `LUMA_API_KEY` | Luma API key used by `/events` to fetch upcoming events |
 | `DISCORD_CLIENT_SECRET` | Discord OAuth2 client secret (Developer Portal → OAuth2). Only needed for the Duck Hunt Activity — used server-side to sign players in |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Google OAuth credentials for the music playlist feature. Fallback only — each server can enter its own in the dashboard's **Music** section |
-| `JUDGE0_URL` | Judge0 CE endpoint used to run candidate code in LeetCode-style interviews. Defaults to the free public instance `https://ce.judge0.com` |
+| `JUDGE0_URL` | Judge0 CE endpoint used to run candidate code in LeetCode-style interviews. Defaults to the free public instance `https://ce.judge0.com`, a third party that receives the candidate's code and the test cases. Set this to a self-hosted instance in production |
 | `JUDGE0_API_KEY` / `JUDGE0_API_HOST` | Optional RapidAPI-style auth headers if your Judge0 instance requires them |
 | `RELEASE_NOTIFY_CHANNEL_ID` | Channel to post release notes in when no installer can be DMed |
 | `TARGET_CHANNEL_ID` | Fallback summary channel for `/server` when a guild has none configured |
@@ -282,7 +282,7 @@ Start or stop a private, AI-powered voice interview for practice.
    - A scored summary embed (1–10) with strengths, gaps, and coaching notes (written in your chosen language)
    - A `.txt` file attachment with the full transcript of every question and answer
 
-**LeetCode style:** pick a coding language (JavaScript, Python, Java, or C++). The bot posts each problem (statement, examples, constraints, and function signature) in the voice channel's text chat. Use **Run** to test against the sample cases (up to 3 runs per question), then **Submit** to run the full hidden test set; afterwards the bot asks you to explain your approach aloud. LeetCode interviews have 2 problems (up to 10 minutes to submit each), and scoring weighs real test results alongside your explanation. Code runs on [Judge0](https://ce.judge0.com) — see `JUDGE0_URL` above.
+**LeetCode style:** pick a coding language (JavaScript, Python, Java, or C++). The bot posts each problem (statement, examples, constraints, and function signature) in the voice channel's text chat. Use **Run** to test against the sample cases (up to 3 runs per question), then **Submit** to run the full hidden test set; afterwards the bot asks you to explain your approach aloud. LeetCode interviews have 2 problems (up to 10 minutes to submit each), and scoring weighs real test results alongside your explanation. Code runs on [Judge0](https://ce.judge0.com), by default a public third-party server, so candidates shouldn't submit confidential code — see `JUDGE0_URL` above to use your own instance.
 
 Spoken questions use a language-matched Microsoft Edge TTS voice, and your answers are transcribed with a Whisper language hint for better accuracy — no extra setup needed.
 

@@ -330,9 +330,10 @@ function createHttpServer({ getStats, getGuild, getMembers, getChannels, guildCo
               ? `**${hostUser.displayName || hostUser.username}** (@${hostUser.username})`
               : 'the giveaway host';
             const prizeText = giveaway?.prize ? `\n🎁 **Prize:** ${giveaway.prize}` : '';
-            await winnerUser.send(
-              `🎉 Congratulations, **${result.winner.displayName}**! You've been selected as the winner of the **${giveaway?.title || 'giveaway'}**!${prizeText}\n\nPlease reach out to ${hostMention} for further details. Congratulations! 🏆`
-            );
+            await winnerUser.send({
+              content: `🎉 Congratulations, **${result.winner.displayName}**! You've been selected as the winner of the **${giveaway?.title || 'giveaway'}**!${prizeText}\n\nPlease reach out to ${hostMention} for further details. Congratulations! 🏆`,
+              allowedMentions: { parse: [] },
+            });
           } catch { /* DMs may be disabled for this user — silently ignore */ }
         })();
       }

@@ -25,7 +25,8 @@ module.exports = {
         return;
       }
       for (const chunk of chunks) {
-        await channel.send(chunk);
+        // Model output built from user messages: never let it ping anyone.
+        await channel.send({ content: chunk, allowedMentions: { parse: [] } });
       }
       await interaction.followUp({ content: '✅ Server summary sent to the summary channel!', ephemeral: true });
     } catch (err) {

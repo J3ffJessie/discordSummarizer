@@ -1,4 +1,5 @@
 const { createChatProvider, resolveConfig, supportsVision } = require('../providers');
+const { untrustedNote, wrapUntrusted, inlineLabel } = require('../utils/promptSafety');
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024;
 
@@ -107,7 +108,7 @@ class ResumeReviewService {
     const truncated = text.slice(0, 12000);
     return provider.chat(
       this._buildSystemPrompt(targetRole),
-      `Here is the resume to review:\n\n${truncated}`,
+      `Here is the resume to review:\n\n${wrapUntrusted('resume', truncated)}`,
       { max_tokens: 2048 }
     );
   }
@@ -123,7 +124,7 @@ class ResumeReviewService {
   }
 
   _buildSystemPrompt(targetRole = DEFAULT_ROLE) {
-    return `You are an expert resume reviewer with deep knowledge of hiring practices, ATS systems, and career coaching. The candidate is targeting: ${targetRole}. Tailor your feedback to this specific role. Review the resume and give structured, actionable feedback covering these 6 sections:
+    return `You are an expert resume reviewer with deep knowledge of hiring practices, ATS systems, and career coaching. The candidate is targeting: ${inlineLabel(targetRole)}. Tailor your feedback to this specific role. Review the resume and give structured, actionable feedback covering these 6 sections:
 
 **1. Summary/Objective**
 Evaluate clarity, tailoring to a target role, and impact. Note if it's missing or too generic. Ensure that the Summary is in bullet format.
@@ -143,7 +144,7 @@ Evaluate ATS compatibility (avoid tables, columns, images, headers/footers), rea
 **6. Top 3 Improvements**
 List the 3 highest-priority changes the candidate should make, in order of impact.
 
-Be direct, specific, and constructive. Reference specific sections or bullet points when possible.`;
+Be direct, specific, and constructive. Reference specific sections or bullet points when possible.${untrustedNote('resume')} The same applies to any text in a resume supplied as an image.`;
   }
 
   _getExtension(filename) {

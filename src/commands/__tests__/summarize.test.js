@@ -1,4 +1,5 @@
 jest.mock('discord.js', () => ({
+  PermissionFlagsBits: { ViewChannel: 1n, ReadMessageHistory: 2n },
   SlashCommandBuilder: jest.fn().mockImplementation(() => ({
     setName: jest.fn().mockReturnThis(),
     setDescription: jest.fn().mockReturnThis(),
@@ -36,11 +37,13 @@ function makeServices() {
   };
 }
 
-function makeInteraction({ canDM = true } = {}) {
+function makeInteraction({ canDM = true, canRead = true } = {}) {
   const messages = makeMessages();
   return {
     guild: { id: 'guild1' },
     guildId: 'guild1',
+    memberPermissions: { has: jest.fn().mockReturnValue(canRead) },
+    reply: jest.fn().mockResolvedValue(undefined),
     channel: {
       messages: {
         fetch: jest.fn().mockResolvedValue(messages),
@@ -76,6 +79,18 @@ describe('/summarize command', () => {
     expect(interaction.editReply).toHaveBeenCalledWith(
       expect.objectContaining({ content: expect.stringContaining('DMs') })
     );
+  });
+
+  it('should refuse when the caller cannot read the channel history', async () => {
+    const services = makeServices();
+    const interaction = makeInteraction({ canRead: false });
+
+    await command.execute(interaction, services);
+
+    expect(interaction.memberPermissions.has).toHaveBeenCalledWith([1n, 2n]);
+    expect(interaction.reply).toHaveBeenCalledWith(expect.objectContaining({ ephemeral: true }));
+    expect(interaction.channel.messages.fetch).not.toHaveBeenCalled();
+    expect(services.summarizationService.summarizeMessages).not.toHaveBeenCalled();
   });
 
   it('should split long summaries into chunks of 1900 chars', async () => {

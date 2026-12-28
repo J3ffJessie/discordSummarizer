@@ -8,6 +8,7 @@ const {
   ChannelType,
   PermissionFlagsBits,
 } = require('discord.js');
+const { RateLimiter } = require('../utils/security');
 const { MODAL_ID: PROFILE_MODAL_ID } = require('../commands/profile');
 const { MODAL_ID: STICKY_MODAL_ID } = require('../commands/sticky');
 const {
@@ -24,6 +25,21 @@ const {
 } = require('../commands/interview');
 
 module.exports = (client) => {
+  // One limiter per command that exports `cooldownSeconds`, keyed by server and user.
+  const cooldowns = new Map();
+
+  // Returns the seconds left if the user must wait, or 0 if the command may run now.
+  function cooldownRemaining(command, interaction) {
+    if (!command.cooldownSeconds) return 0;
+    const name = interaction.commandName;
+    if (!cooldowns.has(name)) {
+      cooldowns.set(name, new RateLimiter({ windowMs: command.cooldownSeconds * 1000, max: 1 }));
+    }
+    const limiter = cooldowns.get(name);
+    const key = `${interaction.guildId}:${interaction.user.id}`;
+    return limiter.allow(key) ? 0 : Math.max(1, Math.ceil(limiter.retryAfterMs(key) / 1000));
+  }
+
   client.on(Events.InteractionCreate, async (interaction) => {
     // Select menu interactions
     if (interaction.isStringSelectMenu()) {
@@ -347,6 +363,11 @@ module.exports = (client) => {
     if (!command) return;
 
     try {
+      const wait = cooldownRemaining(command, interaction);
+      if (wait) {
+        await interaction.reply({ content: `⏳ Please wait ${wait}s before using \`/${interaction.commandName}\` again.`, ephemeral: true });
+        return;
+      }
       await command.execute(interaction, client.services);
     } catch (err) {
       console.error(err);

@@ -121,6 +121,12 @@ class RateLimiter {
     return entry.count <= this.max;
   }
 
+  /** Milliseconds until the key's current window ends (0 if it has none). */
+  retryAfterMs(key) {
+    const entry = this.hits.get(key);
+    return entry ? Math.max(0, entry.resetAt - Date.now()) : 0;
+  }
+
   _sweep(now) {
     for (const [k, v] of this.hits) if (v.resetAt <= now) this.hits.delete(k);
   }

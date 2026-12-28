@@ -1,11 +1,25 @@
-const { SlashCommandBuilder } = require('discord.js');
+const { SlashCommandBuilder, PermissionFlagsBits } = require('discord.js');
 
 module.exports = {
+  cooldownSeconds: 60,
   data: new SlashCommandBuilder()
     .setName('summarize')
     .setDescription('Summarize recent messages in this channel')
     .toJSON(),
   async execute(interaction, services) {
+    // The bot can read history the caller may not be allowed to, so check the caller's own permissions.
+    const canRead = interaction.memberPermissions?.has([
+      PermissionFlagsBits.ViewChannel,
+      PermissionFlagsBits.ReadMessageHistory,
+    ]);
+    if (!canRead) {
+      await interaction.reply({
+        content: '❌ You need permission to read this channel\'s message history to summarize it.',
+        ephemeral: true,
+      });
+      return;
+    }
+
     await interaction.deferReply({ ephemeral: true });
     try {
       const messages = await interaction.channel.messages.fetch({ limit: 100 });

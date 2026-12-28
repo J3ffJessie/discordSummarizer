@@ -229,6 +229,21 @@ describe('createHttpServer', () => {
     expect(res.status).toBe(400);
   });
 
+  it('should DM the winner with mentions disabled', async () => {
+    const gs = makeGiveawayService({ title: '@everyone', prize: 'Key', hostId: 'h1' });
+    gs.spin.mockReturnValue({ winner: { userId: 'w1', displayName: 'Win' }, remaining: [] });
+    let sent;
+    const dm = new Promise((resolve) => { sent = resolve; });
+    const user = { username: 'u', displayName: 'U', send: jest.fn(async (msg) => sent(msg)) };
+    const discordClient = { users: { fetch: jest.fn().mockResolvedValue(user) } };
+    server = createHttpServer({ giveawayService: gs, discordClient }).listen(0);
+    const res = await request(server, 'POST', '/api/giveaway/spin', { guildId: 'g1', id: 'ga1', token: 't' });
+    expect(res.status).toBe(200);
+    const msg = await dm;
+    expect(msg.allowedMentions).toEqual({ parse: [] });
+    expect(msg.content).toContain('**Prize:** Key');
+  });
+
   it('should return winner history from /api/giveaway/winners', async () => {
     const gs = makeGiveawayService();
     gs.getWinnerHistory.mockReturnValue([{ winnerName: 'Alice' }]);
