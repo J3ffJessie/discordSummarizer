@@ -119,6 +119,7 @@ describe('DuckHuntService', () => {
       await expect(service.fetchUser('tok')).resolves.toEqual({ id: 'u1', username: 'jeff' });
       expect(axios.get).toHaveBeenCalledWith('https://discord.com/api/v10/users/@me', {
         headers: { Authorization: 'Bearer tok' },
+        timeout: 10000,
       });
     });
   });

@@ -78,6 +78,7 @@ These are the only variables you need to set. Per-server settings (AI provider, 
 | `CLIENT_ID` | Your application/bot ID |
 | `PUBLIC_URL` | Public URL of this service — used to generate dashboard links. Set to `http://localhost:3000` for local dev, or your Render URL in production (e.g. `https://your-app.onrender.com`) |
 | `DATA_DIR` | Path where the database and data files are stored. Set to `/data` on Render (persistent disk mount path). Defaults to `src/data/` if unset. |
+| `CONFIG_ENCRYPTION_KEY` | Strongly recommended. Secret used to encrypt per-server API keys, the Google client secret and OAuth tokens in the database (AES-256-GCM). Generate one with `openssl rand -hex 32`. On first start with a key set, existing plaintext secrets are encrypted. Keep it safe: if it is lost or changed, stored secrets can't be read and admins must re-enter them. Without it the bot still runs but stores secrets unencrypted. |
 
 ### Optional
 
@@ -87,12 +88,14 @@ These are the only variables you need to set. Per-server settings (AI provider, 
 | `ALLOWED_USER_IDS` | Comma-separated user IDs permitted to run bot-owner commands (`/server`, `/paircoffee`, etc.) |
 | `CAPTION_URL` | Public URL for the live captions page — only needed if using the voice translation feature. Can be the same as `PUBLIC_URL`. |
 | `PORT` | HTTP server port — set automatically by Render, defaults to `3000` |
+| `TRUST_PROXY` | Set to `true` when running behind a reverse proxy (Render, Railway, nginx) so rate limits use the client IP from `X-Forwarded-For` instead of the proxy's IP |
+| `ALLOW_PRIVATE_BASE_URLS` | Set to `true` only on a self-hosted bot that should reach a model server on a private network (e.g. Ollama at `http://localhost:11434`). By default, server admins' custom AI base URLs must be public `https` URLs |
 | `GUILD_ID` | Test server ID, used only by `npm run register-commands -- --guild` |
 | `RESUME_REVIEW_ENABLED` | Set to `true` to enable `/resume-review` without using the dashboard toggle |
 | `LUMA_API_KEY` | Luma API key used by `/events` to fetch upcoming events |
 | `DISCORD_CLIENT_SECRET` | Discord OAuth2 client secret (Developer Portal → OAuth2). Only needed for the Duck Hunt Activity — used server-side to sign players in |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Google OAuth credentials for the music playlist feature. Fallback only — each server can enter its own in the dashboard's **Music** section |
-| `JUDGE0_URL` | Judge0 CE endpoint used to run candidate code in LeetCode-style interviews. Defaults to the free public instance `https://ce.judge0.com` |
+| `JUDGE0_URL` | Judge0 CE endpoint used to run candidate code in LeetCode-style interviews. Defaults to the free public instance `https://ce.judge0.com`, a third party that receives the candidate's code and the test cases. Set this to a self-hosted instance in production |
 | `JUDGE0_API_KEY` / `JUDGE0_API_HOST` | Optional RapidAPI-style auth headers if your Judge0 instance requires them |
 | `RELEASE_NOTIFY_CHANNEL_ID` | Channel to post release notes in when no installer can be DMed |
 | `TARGET_CHANNEL_ID` | Fallback summary channel for `/server` when a guild has none configured |
@@ -176,7 +179,7 @@ Quick tunnels get a new URL on every start, so repeat step 4 (and restart the bo
 ## Slash Commands
 
 ### `/setup dashboard`
-*(Admin only)* Generates a private, time-limited link to the web configuration dashboard. The link expires in 24 hours. From the dashboard you can configure everything — summary channel, coffee pairing channel and schedule, AI provider and API keys.
+*(Admin only)* Generates a private, time-limited link to the web configuration dashboard. The link expires in 2 hours, and running the command again invalidates the previous link. From the dashboard you can configure everything — summary channel, coffee pairing channel and schedule, AI provider and API keys.
 
 ---
 
@@ -279,7 +282,7 @@ Start or stop a private, AI-powered voice interview for practice.
    - A scored summary embed (1–10) with strengths, gaps, and coaching notes (written in your chosen language)
    - A `.txt` file attachment with the full transcript of every question and answer
 
-**LeetCode style:** pick a coding language (JavaScript, Python, Java, or C++). The bot posts each problem (statement, examples, constraints, and function signature) in the voice channel's text chat. Use **Run** to test against the sample cases (up to 3 runs per question), then **Submit** to run the full hidden test set; afterwards the bot asks you to explain your approach aloud. LeetCode interviews have 2 problems (up to 10 minutes to submit each), and scoring weighs real test results alongside your explanation. Code runs on [Judge0](https://ce.judge0.com) — see `JUDGE0_URL` above.
+**LeetCode style:** pick a coding language (JavaScript, Python, Java, or C++). The bot posts each problem (statement, examples, constraints, and function signature) in the voice channel's text chat. Use **Run** to test against the sample cases (up to 3 runs per question), then **Submit** to run the full hidden test set; afterwards the bot asks you to explain your approach aloud. LeetCode interviews have 2 problems (up to 10 minutes to submit each), and scoring weighs real test results alongside your explanation. Code runs on [Judge0](https://ce.judge0.com), by default a public third-party server, so candidates shouldn't submit confidential code — see `JUDGE0_URL` above to use your own instance.
 
 Spoken questions use a language-matched Microsoft Edge TTS voice, and your answers are transcribed with a Whisper language hint for better accuracy — no extra setup needed.
 
@@ -432,7 +435,7 @@ Shows every available command grouped by category (ephemeral).
 ---
 
 ### `/giveaway`
-*(Admin only)* Run a giveaway with a spinning wheel.
+*(Requires Manage Server, or a bot admin set with `/setup admin-add`)* Run a giveaway with a spinning wheel.
 
 | Subcommand | Description |
 |-----------|-------------|

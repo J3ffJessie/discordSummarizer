@@ -53,8 +53,9 @@ class SchedulerService {
   _stopGuild(guildId) {
     const existing = this.tasks.get(guildId);
     if (!existing) return;
-    if (existing.summaryTask) existing.summaryTask.stop();
-    if (existing.coffeeTask) existing.coffeeTask.stop();
+    // destroy() (not stop()) so node-cron v4 also drops the task from its global registry.
+    if (existing.summaryTask) existing.summaryTask.destroy();
+    if (existing.coffeeTask) existing.coffeeTask.destroy();
     this.tasks.delete(guildId);
   }
 
@@ -132,7 +133,8 @@ class SchedulerService {
     if (!channel) return;
 
     for (const chunk of chunks) {
-      await channel.send(chunk);
+      // Model output built from user messages: never let it ping anyone.
+      await channel.send({ content: chunk, allowedMentions: { parse: [] } });
     }
   }
 

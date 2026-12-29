@@ -1,4 +1,5 @@
 const crypto = require('crypto');
+const { safeEqual } = require('../utils/security');
 
 class GiveawayService {
   constructor() {
@@ -33,7 +34,7 @@ class GiveawayService {
 
   validate(guildId, id, token) {
     const g = this.giveaways.get(guildId);
-    return (g && g.id === id && g.token === token) ? g : null;
+    return (g && g.id === id && safeEqual(g.token, token)) ? g : null;
   }
 
   addParticipant(guildId, userId, username, displayName) {
@@ -54,7 +55,7 @@ class GiveawayService {
   spin(guildId, id, token) {
     const g = this.validate(guildId, id, token);
     if (!g || !g.active || g.participants.length === 0) return null;
-    const idx = Math.floor(Math.random() * g.participants.length);
+    const idx = crypto.randomInt(g.participants.length);
     const winner = g.participants[idx];
     const preSpin = g.participants.map(p => ({ userId: p.userId, displayName: p.displayName }));
     g.participants.splice(idx, 1);

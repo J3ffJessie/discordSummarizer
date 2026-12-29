@@ -119,14 +119,55 @@ describe('MusicService', () => {
       const url = service.generateYoutubeAuthUrl('g1');
       expect(url).toContain('accounts.google.com');
       expect(url).toContain('guild-client-id');
-      expect(url).toContain('g1');
       expect(url).toContain('youtube');
+    });
+
+    it('should use a random state rather than the guild ID', () => {
+      guildConfigService.getConfig.mockReturnValue({});
+      const state = new URL(service.generateYoutubeAuthUrl('g1', 'u1')).searchParams.get('state');
+      expect(state).toMatch(/^[0-9a-f]{64}$/);
+      expect(state).not.toBe('g1');
+      const other = new URL(service.generateYoutubeAuthUrl('g1', 'u1')).searchParams.get('state');
+      expect(other).not.toBe(state);
     });
 
     it('should fall back to env GOOGLE_CLIENT_ID', () => {
       guildConfigService.getConfig.mockReturnValue({});
       const url = service.generateYoutubeAuthUrl('g1');
       expect(url).toContain('global-client-id');
+    });
+  });
+
+  describe('handleYoutubeCallback', () => {
+    beforeEach(() => {
+      guildConfigService.getConfig.mockReturnValue({});
+      axios.post.mockResolvedValue({ data: { access_token: 'at', refresh_token: 'rt', expires_in: 3600 } });
+    });
+
+    it('should store tokens for the guild that issued the state', async () => {
+      const state = new URL(service.generateYoutubeAuthUrl('g1', 'u1')).searchParams.get('state');
+      await service.handleYoutubeCallback('code', state);
+      expect(guildConfigService.upsertConfig).toHaveBeenCalledWith('g1', expect.objectContaining({
+        youtube_access_token: 'at', youtube_refresh_token: 'rt',
+      }));
+    });
+
+    it('should reject a state that was never issued (e.g. a guild ID)', async () => {
+      await expect(service.handleYoutubeCallback('code', 'g1')).rejects.toMatchObject({ userMessage: expect.stringContaining('expired') });
+      expect(axios.post).not.toHaveBeenCalled();
+      expect(guildConfigService.upsertConfig).not.toHaveBeenCalled();
+    });
+
+    it('should only accept a state once', async () => {
+      const state = new URL(service.generateYoutubeAuthUrl('g1', 'u1')).searchParams.get('state');
+      await service.handleYoutubeCallback('code', state);
+      await expect(service.handleYoutubeCallback('code', state)).rejects.toThrow('Invalid or expired');
+    });
+
+    it('should reject an expired state', async () => {
+      const state = new URL(service.generateYoutubeAuthUrl('g1', 'u1')).searchParams.get('state');
+      service.oauthStates.get(state).expiresAt = Date.now() - 1;
+      await expect(service.handleYoutubeCallback('code', state)).rejects.toThrow('Invalid or expired');
     });
   });
 

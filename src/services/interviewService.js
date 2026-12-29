@@ -12,6 +12,7 @@ const { EmbedBuilder, AttachmentBuilder, ActionRowBuilder, ButtonBuilder, Button
 const { MsEdgeTTS, OUTPUT_FORMAT } = require('msedge-tts');
 const { createChatProvider, resolveConfig } = require('../providers');
 const codeExecutionService = require('./codeExecutionService');
+const { UNTRUSTED_JSON_NOTE, inlineLabel } = require('../utils/promptSafety');
 const Groq = require('groq-sdk');
 const OpusScript = require('opusscript');
 const fs = require('fs');
@@ -258,13 +259,13 @@ class InterviewService {
     const guildConfig = this.gcs?.getConfig(guildId) || null;
     const provider = createChatProvider('summ', guildConfig);
     const truncatedJd = jdText.substring(0, 3000);
-    const companyContext = company ? ` The candidate is interviewing at: ${company}.` : '';
+    const companyContext = company ? ` The candidate is interviewing at: ${inlineLabel(company)}.` : '';
     const styleInstructions = this._styleInstructions(style);
     const languageInstruction = language === DEFAULT_LANGUAGE ? '' : ` Ask the question in ${getLanguage(language).name}.`;
 
     const systemPrompt = history.length === 0
-      ? `You are a professional job interviewer conducting a voice interview.${companyContext} ${styleInstructions}${languageInstruction} Based on the job description, ask a single concise opening interview question directly relevant to the role. Keep it short — one sentence, no multi-part questions. Return ONLY the question — no preamble, numbering, or explanation.`
-      : `You are a professional job interviewer conducting a voice interview.${companyContext} ${styleInstructions}${languageInstruction} Based on the job description and prior Q&A history, ask a single concise follow-up question that probes deeper into the candidate's experience. Keep it short — one sentence, no multi-part questions. Return ONLY the question — no preamble, numbering, or explanation.`;
+      ? `You are a professional job interviewer conducting a voice interview.${companyContext} ${styleInstructions}${languageInstruction} Based on the job description, ask a single concise opening interview question directly relevant to the role. Keep it short — one sentence, no multi-part questions. Return ONLY the question — no preamble, numbering, or explanation.${UNTRUSTED_JSON_NOTE}`
+      : `You are a professional job interviewer conducting a voice interview.${companyContext} ${styleInstructions}${languageInstruction} Based on the job description and prior Q&A history, ask a single concise follow-up question that probes deeper into the candidate's experience. Keep it short — one sentence, no multi-part questions. Return ONLY the question — no preamble, numbering, or explanation.${UNTRUSTED_JSON_NOTE}`;
 
     return await provider.chat(
       systemPrompt,
@@ -341,7 +342,7 @@ class InterviewService {
     const { apiKey } = resolveConfig('summ', guildConfig);
     const groq = new Groq({ apiKey });
     const truncatedJd = jdText.substring(0, 3000);
-    const companyContext = company ? ` The candidate is interviewing at: ${company}.` : '';
+    const companyContext = company ? ` The candidate is interviewing at: ${inlineLabel(company)}.` : '';
     const priorTitles = history.map((h) => h.question).join('; ');
     const avoidRepeats = priorTitles ? ` Do not repeat or closely resemble these previously asked problems: ${priorTitles}.` : '';
     const languageLabel = codeLanguage.charAt(0).toUpperCase() + codeLanguage.slice(1);
@@ -356,7 +357,7 @@ class InterviewService {
       messages: [
         {
           role: 'system',
-          content: `You are a technical interviewer writing a single LeetCode-style algorithmic coding problem, informed by the given job description where relevant.${companyContext}${avoidRepeats} The candidate will write their solution in ${languageLabel}. Return ONLY valid JSON with this exact shape: { "title": <string>, "prompt": <string, the full problem statement>, "examples": [<string>, ...], "constraints": [<string>, ...], "functionName": <string, a valid ${languageLabel} identifier>, "functionSignature": <string, the function/method signature in ${languageLabel} the candidate should implement>, "testCases": [{ "input": [<arg1>, <arg2>, ...], "expected": <value> }, ...], "referenceSolution": <string, a correct, working JavaScript function — regardless of what language the candidate will use — that solves the problem, declared with the exact same name as "functionName", used only to verify the testCases> }. Provide at least 4 testCases covering typical cases and at least one edge case. Every "input" array's values and every "expected" value must be plain JSON types only — numbers, strings, booleans, or flat arrays of those (no nested objects or nested arrays). The referenceSolution must actually run correctly against every testCase you provide — double check your own arithmetic/logic before finalizing "expected" values. This must be a single valid JSON object: escape every double-quote character (") and newline that appears inside a string value (e.g. in code snippets or quoted text) as \\" and \\n respectively — never a literal unescaped " or line break inside a string. No markdown, no explanation — just JSON.`,
+          content: `You are a technical interviewer writing a single LeetCode-style algorithmic coding problem, informed by the given job description where relevant.${companyContext}${avoidRepeats} The candidate will write their solution in ${languageLabel}. Return ONLY valid JSON with this exact shape: { "title": <string>, "prompt": <string, the full problem statement>, "examples": [<string>, ...], "constraints": [<string>, ...], "functionName": <string, a valid ${languageLabel} identifier>, "functionSignature": <string, the function/method signature in ${languageLabel} the candidate should implement>, "testCases": [{ "input": [<arg1>, <arg2>, ...], "expected": <value> }, ...], "referenceSolution": <string, a correct, working JavaScript function — regardless of what language the candidate will use — that solves the problem, declared with the exact same name as "functionName", used only to verify the testCases> }. Provide at least 4 testCases covering typical cases and at least one edge case. Every "input" array's values and every "expected" value must be plain JSON types only — numbers, strings, booleans, or flat arrays of those (no nested objects or nested arrays). The referenceSolution must actually run correctly against every testCase you provide — double check your own arithmetic/logic before finalizing "expected" values. This must be a single valid JSON object: escape every double-quote character (") and newline that appears inside a string value (e.g. in code snippets or quoted text) as \\" and \\n respectively — never a literal unescaped " or line break inside a string. No markdown, no explanation — just JSON.${UNTRUSTED_JSON_NOTE}`,
         },
         {
           role: 'user',
@@ -379,10 +380,10 @@ class InterviewService {
   async generateCodeFollowupQuestion(problem, code, testResult, guildId, company = null, language = DEFAULT_LANGUAGE) {
     const guildConfig = this.gcs?.getConfig(guildId) || null;
     const provider = createChatProvider('summ', guildConfig);
-    const companyContext = company ? ` The candidate is interviewing at: ${company}.` : '';
+    const companyContext = company ? ` The candidate is interviewing at: ${inlineLabel(company)}.` : '';
     const languageInstruction = language === DEFAULT_LANGUAGE ? '' : ` Ask the question in ${getLanguage(language).name}.`;
 
-    const systemPrompt = `You are a professional technical interviewer conducting a voice interview.${companyContext}${languageInstruction} The candidate just submitted code for a coding problem and it was run against ${testResult.total} test case(s), passing ${testResult.passCount} of them. Ask a single concise spoken follow-up question that has them walk through their approach and, if any tests failed, probes why. Keep it short — one or two sentences. Return ONLY the question — no preamble, numbering, or explanation.`;
+    const systemPrompt = `You are a professional technical interviewer conducting a voice interview.${companyContext}${languageInstruction} The candidate just submitted code for a coding problem and it was run against ${testResult.total} test case(s), passing ${testResult.passCount} of them. Ask a single concise spoken follow-up question that has them walk through their approach and, if any tests failed, probes why. Keep it short — one or two sentences. Return ONLY the question — no preamble, numbering, or explanation.${UNTRUSTED_JSON_NOTE}`;
 
     return await provider.chat(
       systemPrompt,
@@ -396,7 +397,7 @@ class InterviewService {
     const { apiKey } = resolveConfig('summ', guildConfig);
     const groq = new Groq({ apiKey });
     const truncatedJd = jdText.substring(0, 3000);
-    const companyContext = company ? ` The candidate interviewed at: ${company}.` : '';
+    const companyContext = company ? ` The candidate interviewed at: ${inlineLabel(company)}.` : '';
     const styleInstructions = this._styleInstructions(style);
     const languageInstruction = language === DEFAULT_LANGUAGE
       ? ''
@@ -413,7 +414,7 @@ class InterviewService {
         messages: [
           {
             role: 'system',
-            content: `You are an expert hiring manager evaluating a job interview.${companyContext} The interview was conducted in the following style: ${styleInstructions}${languageInstruction}${style === 'leetcode' ? ' Some entries in the transcript include the candidate\'s submitted "code" and "testResults" (from actually executing their code against test cases) alongside their verbal "answer" explaining it — weigh the real test pass/fail results and code quality alongside the verbal explanation, not just the explanation on its own.' : ''} Based on the job description and the candidate's answers, return ONLY valid JSON with this exact shape: { "score": <integer 1-10>, "strengths": [<string>, ...], "gaps": [<string>, ...], "narrative": <string> }. The "narrative" should be a 3-5 sentence paragraph, written directly to the candidate, that explains their weaknesses in context and gives concrete, actionable steps they can take to make those weaknesses less impactful in future interviews. This must be a single valid JSON object: escape every double-quote character (") and newline that appears inside a string value as \\" and \\n respectively. No markdown, no explanation — just JSON.`,
+            content: `You are an expert hiring manager evaluating a job interview.${companyContext} The interview was conducted in the following style: ${styleInstructions}${languageInstruction}${style === 'leetcode' ? ' Some entries in the transcript include the candidate\'s submitted "code" and "testResults" (from actually executing their code against test cases) alongside their verbal "answer" explaining it — weigh the real test pass/fail results and code quality alongside the verbal explanation, not just the explanation on its own.' : ''} Based on the job description and the candidate's answers, return ONLY valid JSON with this exact shape: { "score": <integer 1-10>, "strengths": [<string>, ...], "gaps": [<string>, ...], "narrative": <string> }. The "narrative" should be a 3-5 sentence paragraph, written directly to the candidate, that explains their weaknesses in context and gives concrete, actionable steps they can take to make those weaknesses less impactful in future interviews. This must be a single valid JSON object: escape every double-quote character (") and newline that appears inside a string value as \\" and \\n respectively. No markdown, no explanation — just JSON.${UNTRUSTED_JSON_NOTE}`,
           },
           {
             role: 'user',

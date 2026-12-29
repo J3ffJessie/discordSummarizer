@@ -5,21 +5,33 @@ on:
     - cron: '0 9 * * 1'   # Every Monday at 9am UTC
   workflow_dispatch:        # Allow manual trigger
 
+# Nothing by default; the job below asks for only what it needs.
+permissions: {}
+
 jobs:
   update-deps:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write        # push the update branch
+      pull-requests: write   # open the PR
+      issues: write          # open an issue when tests fail
     steps:
-      - uses: actions/checkout@v4
+      # Actions are pinned to commit SHAs (tag in the trailing comment) so a moved tag can't change what runs.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '20'
 
       - name: Update dependencies
-        run: npx npm-check-updates -u   # Updates package.json
+        run: npx --yes npm-check-updates@22.2.9 -u   # Updates package.json (pinned version)
 
+      # Don't run arbitrary install scripts from freshly-updated packages. better-sqlite3 is the
+      # only dependency whose native build the tests need, so rebuild just that one.
       - name: Install updated deps
-        run: npm install
+        run: |
+          npm install --ignore-scripts
+          npm rebuild better-sqlite3
 
       - name: Run tests
         id: tests
@@ -27,7 +39,7 @@ jobs:
 
       - name: Notify on test failure
         if: failure() && steps.tests.outcome == 'failure'
-        uses: actions/github-script@v7
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
         with:
           script: |
             await github.rest.issues.create({
@@ -41,7 +53,7 @@ jobs:
 
       - name: Create Pull Request
         if: success()
-        uses: peter-evans/create-pull-request@v6
+        uses: peter-evans/create-pull-request@c5a7806660adbe173f04e3e038b0ccdcd758773c # v6.1.0
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           commit-message: "chore: update dependencies"

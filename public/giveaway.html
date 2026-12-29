@@ -490,7 +490,13 @@
     const QS = new URLSearchParams(location.search);
     const GUILD_ID    = QS.get('guildId');
     const GIVEAWAY_ID = QS.get('id');
-    const TOKEN       = QS.get('token');
+    // Host token arrives in the URL fragment (older links used ?token=). Remove it from the
+    // address bar once read so it doesn't linger in history or screen shares.
+    const TOKEN       = new URLSearchParams(location.hash.slice(1)).get('token') || QS.get('token');
+    if (TOKEN) {
+      QS.delete('token');
+      history.replaceState(null, '', location.pathname + '?' + QS.toString());
+    }
     const IS_HOST     = !!TOKEN;
 
     if (!GUILD_ID || !GIVEAWAY_ID) {

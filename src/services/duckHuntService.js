@@ -46,7 +46,7 @@ class DuckHuntService {
         grant_type: 'authorization_code',
         code,
       }).toString(),
-      { headers: { 'Content-Type': 'application/x-www-form-urlencoded' } }
+      { headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, timeout: 10_000 }
     );
     return resp.data.access_token;
   }
@@ -56,6 +56,7 @@ class DuckHuntService {
   async fetchUser(accessToken) {
     const resp = await axios.get(`${DISCORD_API_BASE}/users/@me`, {
       headers: { Authorization: `Bearer ${accessToken}` },
+      timeout: 10_000,
     });
     return resp.data;
   }

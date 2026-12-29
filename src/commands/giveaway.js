@@ -4,6 +4,7 @@ const {
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
+  PermissionFlagsBits,
 } = require('discord.js');
 
 function getBaseUrl() {
@@ -18,6 +19,7 @@ module.exports = {
   data: new SlashCommandBuilder()
     .setName('giveaway')
     .setDescription('Manage server giveaways with a spinning wheel')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
     .addSubcommand(sub =>
       sub.setName('start')
         .setDescription('Start a new giveaway')
@@ -35,9 +37,21 @@ module.exports = {
     .toJSON(),
 
   async execute(interaction, services) {
-    const { giveawayService } = services;
+    const { giveawayService, guildConfigService } = services;
     const guildId = interaction.guildId;
     const sub = interaction.options.getSubcommand();
+
+    // Default permissions can be overridden per server, so check again here.
+    const perms = interaction.memberPermissions;
+    const canManage = perms?.has(PermissionFlagsBits.ManageGuild) || perms?.has(PermissionFlagsBits.Administrator)
+      || guildConfigService?.isAdmin(guildId, interaction.user.id)
+      || (process.env.ADMIN_USER_ID && interaction.user.id === process.env.ADMIN_USER_ID);
+    if (!canManage) {
+      return interaction.reply({
+        content: '❌ You need the Manage Server permission or must be configured as a bot admin to run giveaways.',
+        ephemeral: true,
+      });
+    }
 
     if (sub === 'start') {
       const existing = giveawayService.get(guildId);
@@ -54,7 +68,8 @@ module.exports = {
       const giveaway = giveawayService.create(guildId, interaction.user.id, title, prize);
       const base = getBaseUrl();
       const viewUrl = `${base}/giveaway?guildId=${guildId}&id=${giveaway.id}`;
-      const hostUrl = `${viewUrl}&token=${giveaway.token}`;
+      // Fragment, not query: browsers never send it to the server or in Referer headers.
+      const hostUrl = `${viewUrl}#token=${giveaway.token}`;
 
       const embed = new EmbedBuilder()
         .setTitle(`🎉 ${title}`)

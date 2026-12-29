@@ -169,6 +169,9 @@ describe('/setup command', () => {
       const interaction = makeInteraction({ sub: 'dashboard' });
       await setupCmd.execute(interaction, makeServices());
       expect(interaction.reply).toHaveBeenCalledWith(expect.objectContaining({ embeds: expect.any(Array) }));
+      // Token is in the URL fragment so it never reaches server logs
+      const description = interaction.reply.mock.calls[0][0].embeds[0].data.description;
+      expect(description).toContain('dashboard.html?guildId=g1#token=tok123');
       delete process.env.PUBLIC_URL;
     });
   });
@@ -185,6 +188,14 @@ describe('/setup command', () => {
       const services = makeServices();
       await setupCmd.execute(interaction, services);
       expect(services.guildConfigService.upsertConfig).toHaveBeenCalledWith('g1', expect.objectContaining({ summ_provider: 'groq', summ_model: 'llama3' }));
+    });
+
+    it('should refuse a base URL pointing at a private address', async () => {
+      const interaction = makeInteraction({ sub: 'ai', options: { service: 'summarization', provider: 'custom', url: 'https://169.254.169.254/latest' } });
+      const services = makeServices();
+      await setupCmd.execute(interaction, services);
+      expect(services.guildConfigService.upsertConfig).not.toHaveBeenCalled();
+      expect(interaction.editReply).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining('private') }));
     });
   });
 });

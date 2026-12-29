@@ -3,7 +3,7 @@ const WebSocket = require('ws');
 class StreamingService {
   constructor(server, sessionService) {
     this.sessionService = sessionService;
-    this.wss = new WebSocket.Server({ server });
+    this.wss = new WebSocket.Server({ server, maxPayload: 4 * 1024 }); // clients only send small setLanguage messages
 
     this.wss.on('connection', (ws, req) => {
       const params = new URL(req.url, 'http://localhost').searchParams;

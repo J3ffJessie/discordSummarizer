@@ -9,6 +9,7 @@ const DMS_CLOSED_MESSAGE =
   '(Server name → Privacy Settings) and try again.';
 
 module.exports = {
+  cooldownSeconds: 60,
   data: new SlashCommandBuilder()
     .setName('resume-review')
     .setDescription('Get private AI feedback on your resume, sent to your DMs')
